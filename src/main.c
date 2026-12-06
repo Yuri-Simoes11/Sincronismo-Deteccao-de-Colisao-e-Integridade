@@ -10,17 +10,42 @@
  * CONFIGURAÇÕES
  * ===================================== */
 
+/* LEDs da FRDM-KL25Z */
+
+#define LED_AZUL_NODE DT_ALIAS(led0)
+#define LED_VERDE_NODE DT_ALIAS(led1)
+#define LED_VERMELHO_NODE DT_ALIAS(led2)
+
+static const struct gpio_dt_spec led_azul =
+    GPIO_DT_SPEC_GET(LED_AZUL_NODE, gpios);
+
+static const struct gpio_dt_spec led_verde =
+    GPIO_DT_SPEC_GET(LED_VERDE_NODE, gpios);
+
+static const struct gpio_dt_spec led_vermelho =
+    GPIO_DT_SPEC_GET(LED_VERMELHO_NODE, gpios);
+
+/* Modos de operação */
+
 #define MODO_TX 0
 #define MODO_RX 1
+
+/* Comandos enviados pela UART */
 
 #define CMD_PLACA_A_TX 0xA1
 #define CMD_PLACA_B_TX 0xA2
 
+/* Identificação das placas */
+
 #define PLACA_A 1
 #define PLACA_B 2
 
-/* Alterar para PLACA_B ao compilar a segunda placa */
+/* Alterar para PLACA_A no firmware da primeira placa
+ * e PLACA_B no firmware da segunda placa.
+ */
 #define IDENTIFICACAO_PLACA PLACA_B
+
+/* UART utilizada */
 
 #define UART_DEVICE_NODE DT_CHOSEN(zephyr_shell_uart)
 
@@ -41,6 +66,41 @@ static volatile int modo_atual = MODO_RX;
 #endif
 
 /* =====================================
+ * ATUALIZAÇÃO DOS LEDs
+ * ===================================== */
+
+static void atualizar_leds(void)
+{
+    if (modo_atual == MODO_TX) {
+
+        gpio_pin_set_dt(&led_verde, 1);
+        gpio_pin_set_dt(&led_azul, 0);
+
+    }
+    else {
+
+        gpio_pin_set_dt(&led_verde, 0);
+        gpio_pin_set_dt(&led_azul, 1);
+
+    }
+}
+
+/* Work para atualizar os LEDs fora da interrupção UART */
+
+#if IDENTIFICACAO_PLACA == PLACA_B
+
+static void atualizar_leds_work_handler(struct k_work *work)
+{
+    ARG_UNUSED(work);
+
+    atualizar_leds();
+}
+
+K_WORK_DEFINE(led_work, atualizar_leds_work_handler);
+
+#endif
+
+/* =====================================
  * GPIO - BOTÃO DA PLACA A
  * ===================================== */
 
@@ -58,11 +118,15 @@ static const struct device *gpio_b =
  * UART
  * ===================================== */
 
+/* Fila de transmissão */
+
 NET_BUF_POOL_DEFINE(tx_pool, 8, 1, 0, NULL);
 
 static K_FIFO_DEFINE(tx_queue);
 
 static struct net_buf *tx_pending_buffer;
+
+/* Dispositivo UART */
 
 static const struct device *const uart_dev =
     DEVICE_DT_GET(UART_DEVICE_NODE);
@@ -82,6 +146,7 @@ static void enviar_comando(uint8_t comando)
     }
 
     uint8_t *dados = net_buf_add(tx_buf, 1);
+
     dados[0] = comando;
 
     k_fifo_put(&tx_queue, tx_buf);
@@ -99,14 +164,28 @@ static void interpretar_comando(uint8_t comando)
 {
     if (comando == CMD_PLACA_A_TX) {
 
+        /* A transmite, B recebe */
+
         modo_atual = MODO_RX;
 
     }
     else if (comando == CMD_PLACA_B_TX) {
 
+        /* B transmite, A recebe */
+
         modo_atual = MODO_TX;
 
     }
+    else {
+
+        /* Comando desconhecido */
+
+        return;
+    }
+
+    /* Atualiza os LEDs fora da interrupção */
+
+    k_work_submit(&led_work);
 }
 
 #endif
@@ -120,11 +199,15 @@ static void uart_isr_callback(const struct device *dev,
 {
     uint8_t c;
 
+    ARG_UNUSED(user_data);
+
     if (!uart_irq_update(dev)) {
         return;
     }
 
-    /* RECEPÇÃO */
+    /* ---------------------------------
+     * RECEPÇÃO
+     * --------------------------------- */
 
     if (uart_irq_rx_ready(dev)) {
 
@@ -139,9 +222,13 @@ static void uart_isr_callback(const struct device *dev,
         }
     }
 
-    /* TRANSMISSÃO */
+    /* ---------------------------------
+     * TRANSMISSÃO
+     * --------------------------------- */
 
     if (uart_irq_tx_ready(dev)) {
+
+        /* Busca um novo buffer na fila */
 
         if (tx_pending_buffer == NULL) {
 
@@ -151,10 +238,13 @@ static void uart_isr_callback(const struct device *dev,
             );
 
             if (tx_pending_buffer == NULL) {
+
                 uart_irq_tx_disable(dev);
                 return;
             }
         }
+
+        /* Envia os dados pela UART */
 
         int sent = uart_fifo_fill(
             dev,
@@ -163,16 +253,25 @@ static void uart_isr_callback(const struct device *dev,
         );
 
         if (sent > 0) {
+
             net_buf_pull(tx_pending_buffer, sent);
+
         }
+
+        /* Verifica se terminou o envio */
 
         if (tx_pending_buffer->len == 0) {
 
             net_buf_unref(tx_pending_buffer);
+
             tx_pending_buffer = NULL;
 
+            /* Se a fila estiver vazia, desabilita TX */
+
             if (k_fifo_is_empty(&tx_queue)) {
+
                 uart_irq_tx_disable(dev);
+
             }
         }
     }
@@ -186,7 +285,49 @@ int main(void)
 {
     int rc;
 
-    /* VERIFICA UART */
+    /* ---------------------------------
+     * VERIFICAÇÃO DOS LEDs
+     * --------------------------------- */
+
+    if (!gpio_is_ready_dt(&led_azul) ||
+        !gpio_is_ready_dt(&led_verde) ||
+        !gpio_is_ready_dt(&led_vermelho)) {
+
+        return 0;
+    }
+
+    /* Configura os LEDs como saídas */
+
+    rc = gpio_pin_configure_dt(
+        &led_azul,
+        GPIO_OUTPUT_INACTIVE
+    );
+
+    if (rc < 0) {
+        return 0;
+    }
+
+    rc = gpio_pin_configure_dt(
+        &led_verde,
+        GPIO_OUTPUT_INACTIVE
+    );
+
+    if (rc < 0) {
+        return 0;
+    }
+
+    rc = gpio_pin_configure_dt(
+        &led_vermelho,
+        GPIO_OUTPUT_INACTIVE
+    );
+
+    if (rc < 0) {
+        return 0;
+    }
+
+    /* ---------------------------------
+     * VERIFICA UART
+     * --------------------------------- */
 
     if (!device_is_ready(uart_dev)) {
         return 0;
@@ -202,9 +343,11 @@ int main(void)
         return 0;
     }
 
-#if IDENTIFICACAO_PLACA == PLACA_A
+    /* ---------------------------------
+     * CONFIGURAÇÃO DO BOTÃO - PLACA A
+     * --------------------------------- */
 
-    /* CONFIGURAÇÃO DO BOTÃO */
+#if IDENTIFICACAO_PLACA == PLACA_A
 
     if (!device_is_ready(gpio_b)) {
         return 0;
@@ -222,22 +365,46 @@ int main(void)
 
 #endif
 
-    /* HABILITA RECEPÇÃO UART */
+    /* ---------------------------------
+     * MOSTRA ESTADO INICIAL NOS LEDs
+     * --------------------------------- */
+
+    atualizar_leds();
+
+    /* ---------------------------------
+     * HABILITA RECEPÇÃO UART
+     * --------------------------------- */
 
     uart_irq_tx_disable(uart_dev);
+
     uart_irq_rx_enable(uart_dev);
 
-    /* =====================================
+    /* =================================
      * LOOP DA PLACA A
-     * ===================================== */
+     * ================================= */
 
 #if IDENTIFICACAO_PLACA == PLACA_A
 
-    int estado_anterior = gpio_pin_get(gpio_b, PIN_BOTAO);
+    int estado_anterior = gpio_pin_get(
+        gpio_b,
+        PIN_BOTAO
+    );
+
+    if (estado_anterior < 0) {
+        return 0;
+    }
 
     while (1) {
 
-        int estado = gpio_pin_get(gpio_b, PIN_BOTAO);
+        int estado = gpio_pin_get(
+            gpio_b,
+            PIN_BOTAO
+        );
+
+        if (estado < 0) {
+            k_msleep(10);
+            continue;
+        }
 
         /* Detecta pressionamento */
 
@@ -247,15 +414,22 @@ int main(void)
 
             k_msleep(30);
 
-            estado = gpio_pin_get(gpio_b, PIN_BOTAO);
+            estado = gpio_pin_get(
+                gpio_b,
+                PIN_BOTAO
+            );
 
             if (estado == 0) {
 
-                /* Inverte o estado */
+                /* Inverte o modo de operação */
 
                 modo_atual = !modo_atual;
 
-                /* Envia o estado atualizado */
+                /* Atualiza os LEDs da placa A */
+
+                atualizar_leds();
+
+                /* Envia o comando correspondente */
 
                 if (modo_atual == MODO_TX) {
 
@@ -268,11 +442,15 @@ int main(void)
 
                 }
 
-                /* Aguarda soltar o botão */
+                /* Aguarda o botão ser solto */
 
                 while (gpio_pin_get(gpio_b, PIN_BOTAO) == 0) {
+
                     k_msleep(10);
+
                 }
+
+                estado = 1;
             }
         }
 
@@ -283,10 +461,16 @@ int main(void)
 
 #else
 
-    /* PLACA B: aguarda comandos UART */
+    /* =================================
+     * LOOP DA PLACA B
+     * ================================= */
 
     while (1) {
+
+        /* Aguarda comandos recebidos pela UART */
+
         k_sleep(K_FOREVER);
+
     }
 
 #endif
