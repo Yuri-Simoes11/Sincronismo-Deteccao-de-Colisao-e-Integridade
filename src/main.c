@@ -1,73 +1,120 @@
-/*
- * EchoBot Hexadecimal - FRDM-KL25Z
- * Zephyr RTOS - Interrupt-Driven UART API
- *
- * Recebe bytes pela UART e devolve seus valores
- * em representação hexadecimal ASCII.
- */
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/net_buf.h>
 #include <zephyr/drivers/uart.h>
-#include <string.h>
+#include <zephyr/drivers/gpio.h>
+#include <stdint.h>
+
+/* =====================================
+ * CONFIGURAÇÕES
+ * ===================================== */
+
+#define MODO_TX 0
+#define MODO_RX 1
+
+#define CMD_PLACA_A_TX 0xA1
+#define CMD_PLACA_B_TX 0xA2
+
+#define PLACA_A 1
+#define PLACA_B 2
+
+/* Alterar para PLACA_B ao compilar a segunda placa */
+#define IDENTIFICACAO_PLACA PLACA_B
 
 #define UART_DEVICE_NODE DT_CHOSEN(zephyr_shell_uart)
 
-#define RX_CHUNK_LEN 32
-#define MAX_TX_LEN   (RX_CHUNK_LEN * 3 + 2)
+/* =====================================
+ * ESTADO DA PLACA
+ * ===================================== */
 
-/* Pool de buffers para transmissão */
-NET_BUF_POOL_DEFINE(tx_pool, 8, MAX_TX_LEN, 0, NULL);
+#if IDENTIFICACAO_PLACA == PLACA_A
 
-/* Fila de transmissão */
+static volatile int modo_atual = MODO_TX;
+
+#elif IDENTIFICACAO_PLACA == PLACA_B
+
+static volatile int modo_atual = MODO_RX;
+
+#else
+#error "Identificacao de placa invalida"
+#endif
+
+/* =====================================
+ * GPIO - BOTÃO DA PLACA A
+ * ===================================== */
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+#define GPIOB_NODE DT_NODELABEL(gpiob)
+#define PIN_BOTAO 0
+
+static const struct device *gpio_b =
+    DEVICE_DT_GET(GPIOB_NODE);
+
+#endif
+
+/* =====================================
+ * UART
+ * ===================================== */
+
+NET_BUF_POOL_DEFINE(tx_pool, 8, 1, 0, NULL);
+
 static K_FIFO_DEFINE(tx_queue);
 
-/* Buffer atualmente em transmissão */
 static struct net_buf *tx_pending_buffer;
 
-/* Buffer de recepção */
-static uint8_t rx_buffer[RX_CHUNK_LEN];
-static size_t rx_pos = 0;
-
-/* Dispositivo UART */
 static const struct device *const uart_dev =
     DEVICE_DT_GET(UART_DEVICE_NODE);
 
+/* =====================================
+ * COLOCAR COMANDO NA FILA TX
+ * ===================================== */
 
-/*
- * Converte os dados recebidos para hexadecimal
- * e coloca o resultado na fila de transmissão.
- */
-static void queue_rx_chunk(const struct device *dev)
+static void enviar_comando(uint8_t comando)
 {
     struct net_buf *tx_buf;
-
-    if (rx_pos == 0) {
-        return;
-    }
 
     tx_buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
 
     if (tx_buf == NULL) {
-        rx_pos = 0;
         return;
     }
 
-    memcpy(tx_buf->data, rx_buffer, rx_pos);
-
-    net_buf_add(tx_buf, rx_pos);
+    uint8_t *dados = net_buf_add(tx_buf, 1);
+    dados[0] = comando;
 
     k_fifo_put(&tx_queue, tx_buf);
 
-    rx_pos = 0;
-
-    uart_irq_tx_enable(dev);
+    uart_irq_tx_enable(uart_dev);
 }
 
-/*
- * Callback de interrupção UART
- */
+/* =====================================
+ * INTERPRETAR COMANDO RECEBIDO
+ * ===================================== */
+
+#if IDENTIFICACAO_PLACA == PLACA_B
+
+static void interpretar_comando(uint8_t comando)
+{
+    if (comando == CMD_PLACA_A_TX) {
+
+        modo_atual = MODO_RX;
+
+    }
+    else if (comando == CMD_PLACA_B_TX) {
+
+        modo_atual = MODO_TX;
+
+    }
+}
+
+#endif
+
+/* =====================================
+ * CALLBACK DE INTERRUPÇÃO UART
+ * ===================================== */
+
 static void uart_isr_callback(const struct device *dev,
                               void *user_data)
 {
@@ -77,29 +124,22 @@ static void uart_isr_callback(const struct device *dev,
         return;
     }
 
-    /* =====================================
-     * 1. RECEPÇÃO (RX)
-     * ===================================== */
+    /* RECEPÇÃO */
 
     if (uart_irq_rx_ready(dev)) {
 
         while (uart_fifo_read(dev, &c, 1) == 1) {
 
-            rx_buffer[rx_pos++] = c;
+#if IDENTIFICACAO_PLACA == PLACA_B
 
-            if (rx_pos >= RX_CHUNK_LEN) {
-                queue_rx_chunk(dev);
-            }
+            interpretar_comando(c);
+
+#endif
+
         }
-
-        /* Envia também os bytes recebidos em blocos menores */
-        queue_rx_chunk(dev);
     }
 
-
-    /* =====================================
-     * 2. TRANSMISSÃO (TX)
-     * ===================================== */
+    /* TRANSMISSÃO */
 
     if (uart_irq_tx_ready(dev)) {
 
@@ -116,7 +156,6 @@ static void uart_isr_callback(const struct device *dev,
             }
         }
 
-        /* Envia os bytes pela FIFO UART */
         int sent = uart_fifo_fill(
             dev,
             tx_pending_buffer->data,
@@ -127,7 +166,6 @@ static void uart_isr_callback(const struct device *dev,
             net_buf_pull(tx_pending_buffer, sent);
         }
 
-        /* Verifica se terminou a transmissão */
         if (tx_pending_buffer->len == 0) {
 
             net_buf_unref(tx_pending_buffer);
@@ -140,16 +178,17 @@ static void uart_isr_callback(const struct device *dev,
     }
 }
 
+/* =====================================
+ * PROGRAMA PRINCIPAL
+ * ===================================== */
 
-/*
- * Programa principal
- */
 int main(void)
 {
     int rc;
 
+    /* VERIFICA UART */
+
     if (!device_is_ready(uart_dev)) {
-        printk("Erro: UART nao esta pronta!\n");
         return 0;
     }
 
@@ -160,17 +199,97 @@ int main(void)
     );
 
     if (rc < 0) {
-        printk("Erro ao registrar callback: %d\n", rc);
         return 0;
     }
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+    /* CONFIGURAÇÃO DO BOTÃO */
+
+    if (!device_is_ready(gpio_b)) {
+        return 0;
+    }
+
+    rc = gpio_pin_configure(
+        gpio_b,
+        PIN_BOTAO,
+        GPIO_INPUT | GPIO_PULL_UP
+    );
+
+    if (rc < 0) {
+        return 0;
+    }
+
+#endif
+
+    /* HABILITA RECEPÇÃO UART */
 
     uart_irq_tx_disable(uart_dev);
     uart_irq_rx_enable(uart_dev);
 
-    /* Aguarda indefinidamente pelas interrupções */
+    /* =====================================
+     * LOOP DA PLACA A
+     * ===================================== */
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+    int estado_anterior = gpio_pin_get(gpio_b, PIN_BOTAO);
+
+    while (1) {
+
+        int estado = gpio_pin_get(gpio_b, PIN_BOTAO);
+
+        /* Detecta pressionamento */
+
+        if (estado_anterior == 1 && estado == 0) {
+
+            /* Debounce */
+
+            k_msleep(30);
+
+            estado = gpio_pin_get(gpio_b, PIN_BOTAO);
+
+            if (estado == 0) {
+
+                /* Inverte o estado */
+
+                modo_atual = !modo_atual;
+
+                /* Envia o estado atualizado */
+
+                if (modo_atual == MODO_TX) {
+
+                    enviar_comando(CMD_PLACA_A_TX);
+
+                }
+                else {
+
+                    enviar_comando(CMD_PLACA_B_TX);
+
+                }
+
+                /* Aguarda soltar o botão */
+
+                while (gpio_pin_get(gpio_b, PIN_BOTAO) == 0) {
+                    k_msleep(10);
+                }
+            }
+        }
+
+        estado_anterior = estado;
+
+        k_msleep(10);
+    }
+
+#else
+
+    /* PLACA B: aguarda comandos UART */
+
     while (1) {
         k_sleep(K_FOREVER);
     }
+
+#endif
 
     return 0;
 }
