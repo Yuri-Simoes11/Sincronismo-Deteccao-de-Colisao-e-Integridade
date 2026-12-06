@@ -29,82 +29,82 @@ static const struct gpio_dt_spec led_vermelho =
 
 #define MODO_TX 0
 #define MODO_RX 1
+#define MODO_COLISAO 2
 
-/* Comandos enviados pela UART */
+/* Comandos de solicitação */
 
 #define CMD_PLACA_A_TX 0xA1
 #define CMD_PLACA_B_TX 0xA2
+
+/* Confirmações */
+
+#define ACK_PLACA_A_TX 0xB1
+#define ACK_PLACA_B_TX 0xB2
+
+/* Sinal de colisão */
+
+#define CMD_COLISAO 0xC0
 
 /* Identificação das placas */
 
 #define PLACA_A 1
 #define PLACA_B 2
 
-/* Alterar para PLACA_A no firmware da primeira placa
- * e PLACA_B no firmware da segunda placa.
- */
+/* Alterar conforme a placa */
+
 #define IDENTIFICACAO_PLACA PLACA_B
 
-/* UART utilizada */
+/* UART */
 
 #define UART_DEVICE_NODE DT_CHOSEN(zephyr_shell_uart)
 
+/* Temporizações */
+
+#define TIMEOUT_ACK_MS 1000
+#define INTERVALO_RECUPERACAO_MS 500
+#define INTERVALO_BOTAO_MS 30
+
 /* =====================================
- * ESTADO DA PLACA
+ * ESTADO DO PROTOCOLO
  * ===================================== */
+
+/* Estado de transmissão/recepção */
 
 #if IDENTIFICACAO_PLACA == PLACA_A
 
-static volatile int modo_atual = MODO_TX;
+static int modo_atual = MODO_TX;
 
 #elif IDENTIFICACAO_PLACA == PLACA_B
 
-static volatile int modo_atual = MODO_RX;
+static int modo_atual = MODO_RX;
 
 #else
 #error "Identificacao de placa invalida"
 #endif
 
-/* =====================================
- * ATUALIZAÇÃO DOS LEDs
- * ===================================== */
+/* Estado de colisão */
 
-static void atualizar_leds(void)
-{
-    if (modo_atual == MODO_TX) {
+static int colisao = 0;
 
-        gpio_pin_set_dt(&led_verde, 1);
-        gpio_pin_set_dt(&led_azul, 0);
+/* Controle de solicitação pendente */
 
-    }
-    else {
+static int aguardando_ack = 0;
 
-        gpio_pin_set_dt(&led_verde, 0);
-        gpio_pin_set_dt(&led_azul, 1);
+static uint8_t ack_esperado;
 
-    }
-}
+static int modo_solicitado;
 
-/* Work para atualizar os LEDs fora da interrupção UART */
+static uint32_t instante_solicitacao;
 
-#if IDENTIFICACAO_PLACA == PLACA_B
+/* Controle da recuperação */
 
-static void atualizar_leds_work_handler(struct k_work *work)
-{
-    ARG_UNUSED(work);
-
-    atualizar_leds();
-}
-
-K_WORK_DEFINE(led_work, atualizar_leds_work_handler);
-
-#endif
+static uint32_t proxima_recuperacao = 0;
 
 /* =====================================
- * GPIO - BOTÃO DA PLACA A
+ * GPIO - BOTÃO
  * ===================================== */
 
-#if IDENTIFICACAO_PLACA == PLACA_A
+/* Ambas as placas utilizam PTB0 */
 
 #define GPIOB_NODE DT_NODELABEL(gpiob)
 #define PIN_BOTAO 0
@@ -112,11 +112,12 @@ K_WORK_DEFINE(led_work, atualizar_leds_work_handler);
 static const struct device *gpio_b =
     DEVICE_DT_GET(GPIOB_NODE);
 
-#endif
-
 /* =====================================
  * UART
  * ===================================== */
+
+static const struct device *const uart_dev =
+    DEVICE_DT_GET(UART_DEVICE_NODE);
 
 /* Fila de transmissão */
 
@@ -126,23 +127,57 @@ static K_FIFO_DEFINE(tx_queue);
 
 static struct net_buf *tx_pending_buffer;
 
-/* Dispositivo UART */
+/* Fila de recepção */
 
-static const struct device *const uart_dev =
-    DEVICE_DT_GET(UART_DEVICE_NODE);
+K_MSGQ_DEFINE(rx_queue, sizeof(uint8_t), 32, 1);
 
 /* =====================================
- * COLOCAR COMANDO NA FILA TX
+ * ATUALIZAÇÃO DOS LEDs
  * ===================================== */
 
-static void enviar_comando(uint8_t comando)
+static void atualizar_leds(void)
+{
+    if (colisao) {
+
+        /* Colisão: LED vermelho */
+
+        gpio_pin_set_dt(&led_azul, 0);
+        gpio_pin_set_dt(&led_verde, 0);
+        gpio_pin_set_dt(&led_vermelho, 1);
+
+    }
+    else if (modo_atual == MODO_TX) {
+
+        /* Transmissão: LED verde */
+
+        gpio_pin_set_dt(&led_azul, 0);
+        gpio_pin_set_dt(&led_verde, 1);
+        gpio_pin_set_dt(&led_vermelho, 0);
+
+    }
+    else {
+
+        /* Recepção: LED azul */
+
+        gpio_pin_set_dt(&led_azul, 1);
+        gpio_pin_set_dt(&led_verde, 0);
+        gpio_pin_set_dt(&led_vermelho, 0);
+
+    }
+}
+
+/* =====================================
+ * TRANSMISSÃO UART
+ * ===================================== */
+
+static int enviar_comando(uint8_t comando)
 {
     struct net_buf *tx_buf;
 
     tx_buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
 
     if (tx_buf == NULL) {
-        return;
+        return -1;
     }
 
     uint8_t *dados = net_buf_add(tx_buf, 1);
@@ -152,46 +187,207 @@ static void enviar_comando(uint8_t comando)
     k_fifo_put(&tx_queue, tx_buf);
 
     uart_irq_tx_enable(uart_dev);
+
+    return 0;
 }
 
 /* =====================================
- * INTERPRETAR COMANDO RECEBIDO
+ * INICIAR SOLICITAÇÃO
  * ===================================== */
 
-#if IDENTIFICACAO_PLACA == PLACA_B
-
-static void interpretar_comando(uint8_t comando)
+static int iniciar_solicitacao(uint8_t comando,
+                               uint8_t confirmacao,
+                               int novo_modo)
 {
-    if (comando == CMD_PLACA_A_TX) {
-
-        /* A transmite, B recebe */
-
-        modo_atual = MODO_RX;
-
+    if (aguardando_ack) {
+        return -1;
     }
-    else if (comando == CMD_PLACA_B_TX) {
 
-        /* B transmite, A recebe */
+    ack_esperado = confirmacao;
 
-        modo_atual = MODO_TX;
+    modo_solicitado = novo_modo;
 
+    aguardando_ack = 1;
+
+    instante_solicitacao = k_uptime_get_32();
+
+    int rc = enviar_comando(comando);
+
+    if (rc < 0) {
+
+        aguardando_ack = 0;
+
+        return -1;
     }
-    else {
 
-        /* Comando desconhecido */
+    return 0;
+}
+
+/* =====================================
+ * ENTRAR EM ESTADO DE COLISÃO
+ * ===================================== */
+
+static void entrar_em_colisao(void)
+{
+    if (colisao) {
+        return;
+    }
+
+    colisao = 1;
+
+    /* Cancela solicitação pendente */
+
+    aguardando_ack = 0;
+
+    /* Mostra colisão nos LEDs */
+
+    atualizar_leds();
+
+    /* Avisa a outra placa */
+
+    enviar_comando(CMD_COLISAO);
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+    /* A terá prioridade na recuperação */
+
+    proxima_recuperacao =
+        k_uptime_get_32() + INTERVALO_RECUPERACAO_MS;
+
+#endif
+}
+
+/* =====================================
+ * PROCESSAR ACK
+ * ===================================== */
+
+static void processar_ack(uint8_t comando)
+{
+    if (!aguardando_ack) {
+        return;
+    }
+
+    if (comando != ack_esperado) {
+        return;
+    }
+
+    /* Confirma o novo estado */
+
+    modo_atual = modo_solicitado;
+
+    aguardando_ack = 0;
+
+    /* Sai da colisão, se estiver recuperando */
+
+    colisao = 0;
+
+    atualizar_leds();
+}
+
+/* =====================================
+ * PROCESSAR COMANDOS RECEBIDOS
+ * ===================================== */
+
+static void processar_comando(uint8_t comando)
+{
+    /* ---------------------------------
+     * COLISÃO
+     * --------------------------------- */
+
+    if (comando == CMD_COLISAO) {
+
+        entrar_em_colisao();
 
         return;
     }
 
-    /* Atualiza os LEDs fora da interrupção */
+    /* ---------------------------------
+     * ACK
+     * --------------------------------- */
 
-    k_work_submit(&led_work);
-}
+    if (comando == ACK_PLACA_A_TX ||
+        comando == ACK_PLACA_B_TX) {
+
+        processar_ack(comando);
+
+        return;
+    }
+
+    /* ---------------------------------
+     * PLACA A
+     * --------------------------------- */
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+    if (comando == CMD_PLACA_B_TX) {
+
+        /* Se A também estiver solicitando,
+         * houve disputa de transmissão.
+         */
+
+        if (aguardando_ack) {
+
+            entrar_em_colisao();
+
+            return;
+        }
+
+        /* Durante colisão, A aguarda
+         * a recuperação prioritária.
+         */
+
+        if (colisao) {
+            return;
+        }
+
+        /* B assumirá TX, A passa para RX */
+
+        modo_atual = MODO_RX;
+
+        atualizar_leds();
+
+        enviar_comando(ACK_PLACA_B_TX);
+    }
 
 #endif
 
+    /* ---------------------------------
+     * PLACA B
+     * --------------------------------- */
+
+#if IDENTIFICACAO_PLACA == PLACA_B
+
+    if (comando == CMD_PLACA_A_TX) {
+
+        /* Se B também estiver solicitando,
+         * houve disputa de transmissão.
+         */
+
+        if (aguardando_ack) {
+
+            entrar_em_colisao();
+
+            return;
+        }
+
+        /* B aceita a recuperação de A,
+         * mesmo estando em colisão.
+         */
+
+        modo_atual = MODO_RX;
+
+        colisao = 0;
+
+        atualizar_leds();
+
+        enviar_comando(ACK_PLACA_A_TX);
+    }
+
+#endif
+}
+
 /* =====================================
- * CALLBACK DE INTERRUPÇÃO UART
+ * CALLBACK UART
  * ===================================== */
 
 static void uart_isr_callback(const struct device *dev,
@@ -213,12 +409,11 @@ static void uart_isr_callback(const struct device *dev,
 
         while (uart_fifo_read(dev, &c, 1) == 1) {
 
-#if IDENTIFICACAO_PLACA == PLACA_B
+            /* A interpretação será feita
+             * na thread principal.
+             */
 
-            interpretar_comando(c);
-
-#endif
-
+            k_msgq_put(&rx_queue, &c, K_NO_WAIT);
         }
     }
 
@@ -227,8 +422,6 @@ static void uart_isr_callback(const struct device *dev,
      * --------------------------------- */
 
     if (uart_irq_tx_ready(dev)) {
-
-        /* Busca um novo buffer na fila */
 
         if (tx_pending_buffer == NULL) {
 
@@ -240,11 +433,10 @@ static void uart_isr_callback(const struct device *dev,
             if (tx_pending_buffer == NULL) {
 
                 uart_irq_tx_disable(dev);
+
                 return;
             }
         }
-
-        /* Envia os dados pela UART */
 
         int sent = uart_fifo_fill(
             dev,
@@ -255,10 +447,7 @@ static void uart_isr_callback(const struct device *dev,
         if (sent > 0) {
 
             net_buf_pull(tx_pending_buffer, sent);
-
         }
-
-        /* Verifica se terminou o envio */
 
         if (tx_pending_buffer->len == 0) {
 
@@ -266,16 +455,141 @@ static void uart_isr_callback(const struct device *dev,
 
             tx_pending_buffer = NULL;
 
-            /* Se a fila estiver vazia, desabilita TX */
-
             if (k_fifo_is_empty(&tx_queue)) {
 
                 uart_irq_tx_disable(dev);
-
             }
         }
     }
 }
+
+/* =====================================
+ * SOLICITAR ALTERNÂNCIA PELO BOTÃO
+ * ===================================== */
+
+static void solicitar_alternancia(void)
+{
+    if (colisao || aguardando_ack) {
+        return;
+    }
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+    if (modo_atual == MODO_TX) {
+
+        /* A deixa TX e solicita B como TX */
+
+        iniciar_solicitacao(
+            CMD_PLACA_B_TX,
+            ACK_PLACA_B_TX,
+            MODO_RX
+        );
+
+    }
+    else {
+
+        /* A solicita novamente TX */
+
+        iniciar_solicitacao(
+            CMD_PLACA_A_TX,
+            ACK_PLACA_A_TX,
+            MODO_TX
+        );
+    }
+
+#elif IDENTIFICACAO_PLACA == PLACA_B
+
+    if (modo_atual == MODO_RX) {
+
+        /* B solicita TX */
+
+        iniciar_solicitacao(
+            CMD_PLACA_B_TX,
+            ACK_PLACA_B_TX,
+            MODO_TX
+        );
+
+    }
+    else {
+
+        /* B solicita que A assuma TX */
+
+        iniciar_solicitacao(
+            CMD_PLACA_A_TX,
+            ACK_PLACA_A_TX,
+            MODO_RX
+        );
+    }
+
+#endif
+}
+
+/* =====================================
+ * CONTROLE DE TIMEOUT
+ * ===================================== */
+
+static void verificar_timeout(void)
+{
+    if (!aguardando_ack) {
+        return;
+    }
+
+    uint32_t agora = k_uptime_get_32();
+
+    if ((uint32_t)(agora - instante_solicitacao)
+        >= TIMEOUT_ACK_MS) {
+
+        aguardando_ack = 0;
+
+        /* Em operação normal, mantém o
+         * estado anterior.
+         */
+
+        if (colisao) {
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+            /* Agenda nova tentativa de recuperação */
+
+            proxima_recuperacao =
+                agora + INTERVALO_RECUPERACAO_MS;
+
+#endif
+        }
+    }
+}
+
+/* =====================================
+ * RECUPERAÇÃO AUTOMÁTICA
+ * ===================================== */
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+static void verificar_recuperacao(void)
+{
+    if (!colisao || aguardando_ack) {
+        return;
+    }
+
+    uint32_t agora = k_uptime_get_32();
+
+    if ((int32_t)(agora - proxima_recuperacao) >= 0) {
+
+        /* A tem prioridade para recuperar */
+
+        iniciar_solicitacao(
+            CMD_PLACA_A_TX,
+            ACK_PLACA_A_TX,
+            MODO_TX
+        );
+
+        /* Se não receber ACK, haverá nova tentativa
+         * após o timeout.
+         */
+    }
+}
+
+#endif
 
 /* =====================================
  * PROGRAMA PRINCIPAL
@@ -286,7 +600,7 @@ int main(void)
     int rc;
 
     /* ---------------------------------
-     * VERIFICAÇÃO DOS LEDs
+     * VERIFICAR LEDs
      * --------------------------------- */
 
     if (!gpio_is_ready_dt(&led_azul) ||
@@ -295,8 +609,6 @@ int main(void)
 
         return 0;
     }
-
-    /* Configura os LEDs como saídas */
 
     rc = gpio_pin_configure_dt(
         &led_azul,
@@ -326,7 +638,25 @@ int main(void)
     }
 
     /* ---------------------------------
-     * VERIFICA UART
+     * VERIFICAR GPIO DO BOTÃO
+     * --------------------------------- */
+
+    if (!device_is_ready(gpio_b)) {
+        return 0;
+    }
+
+    rc = gpio_pin_configure(
+        gpio_b,
+        PIN_BOTAO,
+        GPIO_INPUT | GPIO_PULL_UP
+    );
+
+    if (rc < 0) {
+        return 0;
+    }
+
+    /* ---------------------------------
+     * VERIFICAR UART
      * --------------------------------- */
 
     if (!device_is_ready(uart_dev)) {
@@ -344,46 +674,22 @@ int main(void)
     }
 
     /* ---------------------------------
-     * CONFIGURAÇÃO DO BOTÃO - PLACA A
-     * --------------------------------- */
-
-#if IDENTIFICACAO_PLACA == PLACA_A
-
-    if (!device_is_ready(gpio_b)) {
-        return 0;
-    }
-
-    rc = gpio_pin_configure(
-        gpio_b,
-        PIN_BOTAO,
-        GPIO_INPUT | GPIO_PULL_UP
-    );
-
-    if (rc < 0) {
-        return 0;
-    }
-
-#endif
-
-    /* ---------------------------------
-     * MOSTRA ESTADO INICIAL NOS LEDs
+     * ESTADO INICIAL
      * --------------------------------- */
 
     atualizar_leds();
 
     /* ---------------------------------
-     * HABILITA RECEPÇÃO UART
+     * HABILITAR RECEPÇÃO UART
      * --------------------------------- */
 
     uart_irq_tx_disable(uart_dev);
 
     uart_irq_rx_enable(uart_dev);
 
-    /* =================================
-     * LOOP DA PLACA A
-     * ================================= */
-
-#if IDENTIFICACAO_PLACA == PLACA_A
+    /* ---------------------------------
+     * ESTADO INICIAL DO BOTÃO
+     * --------------------------------- */
 
     int estado_anterior = gpio_pin_get(
         gpio_b,
@@ -394,86 +700,77 @@ int main(void)
         return 0;
     }
 
+    /* =================================
+     * LOOP PRINCIPAL
+     * ================================= */
+
     while (1) {
+
+        uint8_t recebido;
+
+        /* ---------------------------------
+         * PROCESSAR BYTES RECEBIDOS
+         * --------------------------------- */
+
+        while (k_msgq_get(
+            &rx_queue,
+            &recebido,
+            K_NO_WAIT
+        ) == 0) {
+
+            processar_comando(recebido);
+        }
+
+        /* ---------------------------------
+         * VERIFICAR TIMEOUT
+         * --------------------------------- */
+
+        verificar_timeout();
+
+        /* ---------------------------------
+         * RECUPERAÇÃO DA COLISÃO
+         * --------------------------------- */
+
+#if IDENTIFICACAO_PLACA == PLACA_A
+
+        verificar_recuperacao();
+
+#endif
+
+        /* ---------------------------------
+         * LEITURA DO BOTÃO
+         * --------------------------------- */
 
         int estado = gpio_pin_get(
             gpio_b,
             PIN_BOTAO
         );
 
-        if (estado < 0) {
-            k_msleep(10);
-            continue;
-        }
+        if (estado >= 0) {
 
-        /* Detecta pressionamento */
+            /* Detecta borda de pressionamento */
 
-        if (estado_anterior == 1 && estado == 0) {
+            if (estado_anterior == 1 && estado == 0) {
 
-            /* Debounce */
+                k_msleep(INTERVALO_BOTAO_MS);
 
-            k_msleep(30);
+                estado = gpio_pin_get(
+                    gpio_b,
+                    PIN_BOTAO
+                );
 
-            estado = gpio_pin_get(
-                gpio_b,
-                PIN_BOTAO
-            );
+                if (estado == 0) {
 
-            if (estado == 0) {
-
-                /* Inverte o modo de operação */
-
-                modo_atual = !modo_atual;
-
-                /* Atualiza os LEDs da placa A */
-
-                atualizar_leds();
-
-                /* Envia o comando correspondente */
-
-                if (modo_atual == MODO_TX) {
-
-                    enviar_comando(CMD_PLACA_A_TX);
+                    solicitar_alternancia();
 
                 }
-                else {
-
-                    enviar_comando(CMD_PLACA_B_TX);
-
-                }
-
-                /* Aguarda o botão ser solto */
-
-                while (gpio_pin_get(gpio_b, PIN_BOTAO) == 0) {
-
-                    k_msleep(10);
-
-                }
-
-                estado = 1;
             }
-        }
 
-        estado_anterior = estado;
+            estado_anterior = estado;
+        }
 
         k_msleep(10);
     }
-
-#else
-
-    /* =================================
-     * LOOP DA PLACA B
-     * ================================= */
-
-    while (1) {
-
-        /* Aguarda comandos recebidos pela UART */
-
-        k_sleep(K_FOREVER);
-
-    }
-
-#endif
 
     return 0;
 }
