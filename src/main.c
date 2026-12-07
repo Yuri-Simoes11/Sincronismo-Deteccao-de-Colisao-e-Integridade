@@ -1,4 +1,3 @@
-
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/net_buf.h>
@@ -11,9 +10,8 @@
  * ===================================== */
 
 /* LEDs da FRDM-KL25Z */
-
-#define LED_AZUL_NODE DT_ALIAS(led0)
-#define LED_VERDE_NODE DT_ALIAS(led1)
+#define LED_AZUL_NODE     DT_ALIAS(led0)
+#define LED_VERDE_NODE    DT_ALIAS(led1)
 #define LED_VERMELHO_NODE DT_ALIAS(led2)
 
 static const struct gpio_dt_spec led_azul =
@@ -26,88 +24,93 @@ static const struct gpio_dt_spec led_vermelho =
     GPIO_DT_SPEC_GET(LED_VERMELHO_NODE, gpios);
 
 /* Modos de operação */
-
-#define MODO_TX 0
-#define MODO_RX 1
+#define MODO_TX      0
+#define MODO_RX      1
 #define MODO_COLISAO 2
 
 /* Comandos de solicitação */
-
 #define CMD_PLACA_A_TX 0xA1
 #define CMD_PLACA_B_TX 0xA2
 
 /* Confirmações */
-
 #define ACK_PLACA_A_TX 0xB1
 #define ACK_PLACA_B_TX 0xB2
 
 /* Sinal de colisão */
-
 #define CMD_COLISAO 0xC0
 
-/* Identificação das placas */
+/* Delimitador e limites de pacote de dados (Etapa 1.3 - Integridade) */
+#define START_PACOTE 0x7E
+#define MAX_PAYLOAD  32
 
+/* Identificação das placas */
 #define PLACA_A 1
 #define PLACA_B 2
 
-/* Alterar conforme a placa */
-
-#define IDENTIFICACAO_PLACA PLACA_B
+/* Alterar conforme a placa (PLACA_A ou PLACA_B) */
+#define IDENTIFICACAO_PLACA PLACA_A
 
 /* UART */
-
 #define UART_DEVICE_NODE DT_CHOSEN(zephyr_shell_uart)
 
 /* Temporizações */
-
-#define TIMEOUT_ACK_MS 1000
+#define TIMEOUT_ACK_MS           1000
 #define INTERVALO_RECUPERACAO_MS 500
-#define INTERVALO_BOTAO_MS 30
+#define INTERVALO_BOTAO_MS       30
+#define INTERVALO_ENVIO_DADOS_MS 1500
+#define TIMEOUT_PACOTE_RX_MS     200
 
 /* =====================================
  * ESTADO DO PROTOCOLO
  * ===================================== */
 
-/* Estado de transmissão/recepção */
-
 #if IDENTIFICACAO_PLACA == PLACA_A
-
 static int modo_atual = MODO_TX;
-
 #elif IDENTIFICACAO_PLACA == PLACA_B
-
 static int modo_atual = MODO_RX;
-
 #else
 #error "Identificacao de placa invalida"
 #endif
 
 /* Estado de colisão */
-
 static int colisao = 0;
 
 /* Controle de solicitação pendente */
-
 static int aguardando_ack = 0;
-
 static uint8_t ack_esperado;
-
 static int modo_solicitado;
-
 static uint32_t instante_solicitacao;
 
 /* Controle da recuperação */
-
 static uint32_t proxima_recuperacao = 0;
+
+/* Controle de envio periódico de dados (MODO_TX) */
+static uint32_t ultimo_envio_dados = 0;
+
+/* =====================================
+ * ESTADO DE RECEPÇÃO DE PACOTE (INTEGRIDADE)
+ * ===================================== */
+
+typedef enum {
+    RX_ESPERANDO_INICIO = 0,
+    RX_LENDO_TAMANHO,
+    RX_LENDO_PAYLOAD,
+    RX_LENDO_CHECKSUM
+} estado_rx_t;
+
+static estado_rx_t estado_rx = RX_ESPERANDO_INICIO;
+static uint8_t rx_len = 0;
+static uint8_t rx_indice = 0;
+static uint8_t rx_buffer[MAX_PAYLOAD];
+static uint32_t ultimo_byte_rx = 0;
 
 /* =====================================
  * GPIO - BOTÃO
  * ===================================== */
 
 /* Ambas as placas utilizam PTB0 */
-
 #define GPIOB_NODE DT_NODELABEL(gpiob)
-#define PIN_BOTAO 0
+#define PIN_BOTAO  0
 
 static const struct device *gpio_b =
     DEVICE_DT_GET(GPIOB_NODE);
@@ -119,76 +122,145 @@ static const struct device *gpio_b =
 static const struct device *const uart_dev =
     DEVICE_DT_GET(UART_DEVICE_NODE);
 
-/* Fila de transmissão */
-
-NET_BUF_POOL_DEFINE(tx_pool, 8, 1, 0, NULL);
+/* Pool de transmissão: 8 buffers de até 64 bytes (comporta comandos e pacotes) */
+NET_BUF_POOL_DEFINE(tx_pool, 8, 64, 0, NULL);
 
 static K_FIFO_DEFINE(tx_queue);
-
 static struct net_buf *tx_pending_buffer;
 
 /* Fila de recepção */
-
-K_MSGQ_DEFINE(rx_queue, sizeof(uint8_t), 32, 1);
+K_MSGQ_DEFINE(rx_queue, sizeof(uint8_t), 64, 1);
 
 /* =====================================
- * ATUALIZAÇÃO DOS LEDs
+ * ATUALIZAÇÃO E SINALIZAÇÃO DOS LEDs
  * ===================================== */
 
 static void atualizar_leds(void)
 {
     if (colisao) {
-
         /* Colisão: LED vermelho */
-
         gpio_pin_set_dt(&led_azul, 0);
         gpio_pin_set_dt(&led_verde, 0);
         gpio_pin_set_dt(&led_vermelho, 1);
-
-    }
-    else if (modo_atual == MODO_TX) {
-
+    } else if (modo_atual == MODO_TX) {
         /* Transmissão: LED verde */
-
         gpio_pin_set_dt(&led_azul, 0);
         gpio_pin_set_dt(&led_verde, 1);
         gpio_pin_set_dt(&led_vermelho, 0);
-
-    }
-    else {
-
+    } else {
         /* Recepção: LED azul */
-
         gpio_pin_set_dt(&led_azul, 1);
         gpio_pin_set_dt(&led_verde, 0);
         gpio_pin_set_dt(&led_vermelho, 0);
-
     }
 }
 
+/* Pisca o LED azul rapidamente para confirmar pacote íntegro em MODO_RX */
+static void sinalizar_pacote_integro(void)
+{
+    gpio_pin_set_dt(&led_azul, 0);
+    k_msleep(100);
+    atualizar_leds();
+}
+
+/* Acende o LED vermelho brevemente para indicar falha de integridade */
+static void sinalizar_erro_integridade(void)
+{
+    gpio_pin_set_dt(&led_azul, 0);
+    gpio_pin_set_dt(&led_verde, 0);
+    gpio_pin_set_dt(&led_vermelho, 1);
+    k_msleep(250);
+    atualizar_leds();
+}
+
 /* =====================================
- * TRANSMISSÃO UART
+ * CÁLCULO DE CHECKSUM (INTEGRIDADE)
+ * ===================================== */
+
+static uint8_t calcular_checksum(uint8_t len, const uint8_t *dados)
+{
+    uint8_t cs = len;
+
+    for (uint8_t i = 0; i < len; i++) {
+        cs ^= dados[i];
+    }
+
+    return cs;
+}
+
+/* =====================================
+ * TRANSMISSÃO UART (COMANDOS E PACOTES)
  * ===================================== */
 
 static int enviar_comando(uint8_t comando)
 {
-    struct net_buf *tx_buf;
-
-    tx_buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
+    struct net_buf *tx_buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
 
     if (tx_buf == NULL) {
         return -1;
     }
 
-    uint8_t *dados = net_buf_add(tx_buf, 1);
-
-    dados[0] = comando;
-
+    net_buf_add_u8(tx_buf, comando);
     k_fifo_put(&tx_queue, tx_buf);
-
     uart_irq_tx_enable(uart_dev);
 
     return 0;
+}
+
+static int enviar_pacote_dados(const uint8_t *dados, uint8_t len)
+{
+    if (modo_atual != MODO_TX || colisao || aguardando_ack) {
+        return -1;
+    }
+
+    if (len == 0 || len > MAX_PAYLOAD) {
+        return -1;
+    }
+
+    struct net_buf *tx_buf = net_buf_alloc(&tx_pool, K_NO_WAIT);
+
+    if (tx_buf == NULL) {
+        return -1;
+    }
+
+    uint8_t checksum = calcular_checksum(len, dados);
+
+    /* Monta o frame: [0x7E] [LEN] [PAYLOAD...] [CHECKSUM] */
+    net_buf_add_u8(tx_buf, START_PACOTE);
+    net_buf_add_u8(tx_buf, len);
+    net_buf_add_mem(tx_buf, dados, len);
+    net_buf_add_u8(tx_buf, checksum);
+
+    k_fifo_put(&tx_queue, tx_buf);
+    uart_irq_tx_enable(uart_dev);
+
+    return 0;
+}
+
+/* =====================================
+ * CONTROLE DO RECEPTOR DE PACOTES
+ * ===================================== */
+
+static void resetar_receptor_pacote(void)
+{
+    estado_rx = RX_ESPERANDO_INICIO;
+    rx_len = 0;
+    rx_indice = 0;
+}
+
+static void verificar_timeout_pacote(void)
+{
+    if (estado_rx == RX_ESPERANDO_INICIO) {
+        return;
+    }
+
+    uint32_t agora = k_uptime_get_32();
+
+    if ((uint32_t)(agora - ultimo_byte_rx) >= TIMEOUT_PACOTE_RX_MS) {
+        /* Pacote chegou incompleto (faltaram bytes) */
+        resetar_receptor_pacote();
+        sinalizar_erro_integridade();
+    }
 }
 
 /* =====================================
@@ -204,19 +276,14 @@ static int iniciar_solicitacao(uint8_t comando,
     }
 
     ack_esperado = confirmacao;
-
     modo_solicitado = novo_modo;
-
     aguardando_ack = 1;
-
     instante_solicitacao = k_uptime_get_32();
 
     int rc = enviar_comando(comando);
 
     if (rc < 0) {
-
         aguardando_ack = 0;
-
         return -1;
     }
 
@@ -234,26 +301,16 @@ static void entrar_em_colisao(void)
     }
 
     colisao = 1;
-
-    /* Cancela solicitação pendente */
-
     aguardando_ack = 0;
-
-    /* Mostra colisão nos LEDs */
+    resetar_receptor_pacote();
 
     atualizar_leds();
-
-    /* Avisa a outra placa */
-
     enviar_comando(CMD_COLISAO);
 
 #if IDENTIFICACAO_PLACA == PLACA_A
-
     /* A terá prioridade na recuperação */
-
     proxima_recuperacao =
         k_uptime_get_32() + INTERVALO_RECUPERACAO_MS;
-
 #endif
 }
 
@@ -271,123 +328,138 @@ static void processar_ack(uint8_t comando)
         return;
     }
 
-    /* Confirma o novo estado */
-
     modo_atual = modo_solicitado;
-
     aguardando_ack = 0;
-
-    /* Sai da colisão, se estiver recuperando */
-
     colisao = 0;
+    ultimo_envio_dados = k_uptime_get_32();
 
     atualizar_leds();
 }
 
 /* =====================================
- * PROCESSAR COMANDOS RECEBIDOS
+ * PROCESSAR COMANDOS DE CONTROLE
  * ===================================== */
 
 static void processar_comando(uint8_t comando)
 {
-    /* ---------------------------------
-     * COLISÃO
-     * --------------------------------- */
-
     if (comando == CMD_COLISAO) {
-
         entrar_em_colisao();
-
         return;
     }
-
-    /* ---------------------------------
-     * ACK
-     * --------------------------------- */
 
     if (comando == ACK_PLACA_A_TX ||
         comando == ACK_PLACA_B_TX) {
-
         processar_ack(comando);
-
         return;
     }
 
-    /* ---------------------------------
-     * PLACA A
-     * --------------------------------- */
-
 #if IDENTIFICACAO_PLACA == PLACA_A
-
     if (comando == CMD_PLACA_B_TX) {
-
-        /* Se A também estiver solicitando,
-         * houve disputa de transmissão.
-         */
-
         if (aguardando_ack) {
-
             entrar_em_colisao();
-
             return;
         }
-
-        /* Durante colisão, A aguarda
-         * a recuperação prioritária.
-         */
 
         if (colisao) {
             return;
         }
 
-        /* B assumirá TX, A passa para RX */
-
         modo_atual = MODO_RX;
-
+        resetar_receptor_pacote();
         atualizar_leds();
-
         enviar_comando(ACK_PLACA_B_TX);
     }
-
 #endif
 
-    /* ---------------------------------
-     * PLACA B
-     * --------------------------------- */
-
 #if IDENTIFICACAO_PLACA == PLACA_B
-
     if (comando == CMD_PLACA_A_TX) {
-
-        /* Se B também estiver solicitando,
-         * houve disputa de transmissão.
-         */
-
         if (aguardando_ack) {
-
             entrar_em_colisao();
-
             return;
         }
 
-        /* B aceita a recuperação de A,
-         * mesmo estando em colisão.
-         */
-
         modo_atual = MODO_RX;
-
         colisao = 0;
-
+        resetar_receptor_pacote();
         atualizar_leds();
-
         enviar_comando(ACK_PLACA_A_TX);
     }
-
 #endif
 }
 
 /* =====================================
- * CALLBACK UART
+ * PROCESSAR BYTES RECEBIDOS (COMANDOS + PACOTES)
+ * ===================================== */
+
+static void processar_byte_rx(uint8_t byte)
+{
+    ultimo_byte_rx = k_uptime_get_32();
+
+    /* Se já está recebendo um pacote de dados */
+    if (estado_rx != RX_ESPERANDO_INICIO) {
+        /* Se ocorrer colisão no meio da transmissão do pacote, aborta */
+        if (byte == CMD_COLISAO) {
+            resetar_receptor_pacote();
+            entrar_em_colisao();
+            return;
+        }
+
+        switch (estado_rx) {
+            case RX_LENDO_TAMANHO:
+                if (byte == 0 || byte > MAX_PAYLOAD) {
+                    resetar_receptor_pacote();
+                    sinalizar_erro_integridade();
+                } else {
+                    rx_len = byte;
+                    rx_indice = 0;
+                    estado_rx = RX_LENDO_PAYLOAD;
+                }
+                break;
+
+            case RX_LENDO_PAYLOAD:
+                rx_buffer[rx_indice++] = byte;
+                if (rx_indice >= rx_len) {
+                    estado_rx = RX_LENDO_CHECKSUM;
+                }
+                break;
+
+            case RX_LENDO_CHECKSUM: {
+                uint8_t cs_calculado = calcular_checksum(rx_len, rx_buffer);
+
+                resetar_receptor_pacote();
+
+                if (byte == cs_calculado) {
+                    /* Pacote recebido com tamanho e conteúdo íntegros */
+                    sinalizar_pacote_integro();
+                } else {
+                    /* Erro de conteúdo detectado pelo checksum */
+                    sinalizar_erro_integridade();
+                }
+                break;
+            }
+
+            default:
+                resetar_receptor_pacote();
+                break;
+        }
+
+        return;
+    }
+
+    /* Início de um novo pacote de dados */
+    if (byte == START_PACOTE) {
+        if (modo_atual == MODO_RX && !colisao) {
+            estado_rx = RX_LENDO_TAMANHO;
+        }
+        return;
+    }
+
+    /* Caso contrário, trata como byte de controle do protocolo */
+    processar_comando(byte);
+}
+
+/* =====================================
+ * CALLBACK UART (ISR)
  * ===================================== */
 
 static void uart_isr_callback(const struct device *dev,
@@ -401,39 +473,20 @@ static void uart_isr_callback(const struct device *dev,
         return;
     }
 
-    /* ---------------------------------
-     * RECEPÇÃO
-     * --------------------------------- */
-
+    /* RECEPÇÃO */
     if (uart_irq_rx_ready(dev)) {
-
         while (uart_fifo_read(dev, &c, 1) == 1) {
-
-            /* A interpretação será feita
-             * na thread principal.
-             */
-
             k_msgq_put(&rx_queue, &c, K_NO_WAIT);
         }
     }
 
-    /* ---------------------------------
-     * TRANSMISSÃO
-     * --------------------------------- */
-
+    /* TRANSMISSÃO */
     if (uart_irq_tx_ready(dev)) {
-
         if (tx_pending_buffer == NULL) {
-
-            tx_pending_buffer = k_fifo_get(
-                &tx_queue,
-                K_NO_WAIT
-            );
+            tx_pending_buffer = k_fifo_get(&tx_queue, K_NO_WAIT);
 
             if (tx_pending_buffer == NULL) {
-
                 uart_irq_tx_disable(dev);
-
                 return;
             }
         }
@@ -445,18 +498,14 @@ static void uart_isr_callback(const struct device *dev,
         );
 
         if (sent > 0) {
-
             net_buf_pull(tx_pending_buffer, sent);
         }
 
         if (tx_pending_buffer->len == 0) {
-
             net_buf_unref(tx_pending_buffer);
-
             tx_pending_buffer = NULL;
 
             if (k_fifo_is_empty(&tx_queue)) {
-
                 uart_irq_tx_disable(dev);
             }
         }
@@ -474,53 +523,17 @@ static void solicitar_alternancia(void)
     }
 
 #if IDENTIFICACAO_PLACA == PLACA_A
-
     if (modo_atual == MODO_TX) {
-
-        /* A deixa TX e solicita B como TX */
-
-        iniciar_solicitacao(
-            CMD_PLACA_B_TX,
-            ACK_PLACA_B_TX,
-            MODO_RX
-        );
-
+        iniciar_solicitacao(CMD_PLACA_B_TX, ACK_PLACA_B_TX, MODO_RX);
+    } else {
+        iniciar_solicitacao(CMD_PLACA_A_TX, ACK_PLACA_A_TX, MODO_TX);
     }
-    else {
-
-        /* A solicita novamente TX */
-
-        iniciar_solicitacao(
-            CMD_PLACA_A_TX,
-            ACK_PLACA_A_TX,
-            MODO_TX
-        );
-    }
-
 #elif IDENTIFICACAO_PLACA == PLACA_B
-
     if (modo_atual == MODO_RX) {
-
-        /* B solicita TX */
-
-        iniciar_solicitacao(
-            CMD_PLACA_B_TX,
-            ACK_PLACA_B_TX,
-            MODO_TX
-        );
-
+        iniciar_solicitacao(CMD_PLACA_B_TX, ACK_PLACA_B_TX, MODO_TX);
+    } else {
+        iniciar_solicitacao(CMD_PLACA_A_TX, ACK_PLACA_A_TX, MODO_RX);
     }
-    else {
-
-        /* B solicita que A assuma TX */
-
-        iniciar_solicitacao(
-            CMD_PLACA_A_TX,
-            ACK_PLACA_A_TX,
-            MODO_RX
-        );
-    }
-
 #endif
 }
 
@@ -536,24 +549,12 @@ static void verificar_timeout(void)
 
     uint32_t agora = k_uptime_get_32();
 
-    if ((uint32_t)(agora - instante_solicitacao)
-        >= TIMEOUT_ACK_MS) {
-
+    if ((uint32_t)(agora - instante_solicitacao) >= TIMEOUT_ACK_MS) {
         aguardando_ack = 0;
 
-        /* Em operação normal, mantém o
-         * estado anterior.
-         */
-
         if (colisao) {
-
 #if IDENTIFICACAO_PLACA == PLACA_A
-
-            /* Agenda nova tentativa de recuperação */
-
-            proxima_recuperacao =
-                agora + INTERVALO_RECUPERACAO_MS;
-
+            proxima_recuperacao = agora + INTERVALO_RECUPERACAO_MS;
 #endif
         }
     }
@@ -564,7 +565,6 @@ static void verificar_timeout(void)
  * ===================================== */
 
 #if IDENTIFICACAO_PLACA == PLACA_A
-
 static void verificar_recuperacao(void)
 {
     if (!colisao || aguardando_ack) {
@@ -574,21 +574,9 @@ static void verificar_recuperacao(void)
     uint32_t agora = k_uptime_get_32();
 
     if ((int32_t)(agora - proxima_recuperacao) >= 0) {
-
-        /* A tem prioridade para recuperar */
-
-        iniciar_solicitacao(
-            CMD_PLACA_A_TX,
-            ACK_PLACA_A_TX,
-            MODO_TX
-        );
-
-        /* Se não receber ACK, haverá nova tentativa
-         * após o timeout.
-         */
+        iniciar_solicitacao(CMD_PLACA_A_TX, ACK_PLACA_A_TX, MODO_TX);
     }
 }
-
 #endif
 
 /* =====================================
@@ -599,170 +587,89 @@ int main(void)
 {
     int rc;
 
-    /* ---------------------------------
-     * VERIFICAR LEDs
-     * --------------------------------- */
-
+    /* Verificar LEDs */
     if (!gpio_is_ready_dt(&led_azul) ||
         !gpio_is_ready_dt(&led_verde) ||
         !gpio_is_ready_dt(&led_vermelho)) {
-
         return 0;
     }
 
-    rc = gpio_pin_configure_dt(
-        &led_azul,
-        GPIO_OUTPUT_INACTIVE
-    );
-
-    if (rc < 0) {
+    if (gpio_pin_configure_dt(&led_azul, GPIO_OUTPUT_INACTIVE) < 0 ||
+        gpio_pin_configure_dt(&led_verde, GPIO_OUTPUT_INACTIVE) < 0 ||
+        gpio_pin_configure_dt(&led_vermelho, GPIO_OUTPUT_INACTIVE) < 0) {
         return 0;
     }
 
-    rc = gpio_pin_configure_dt(
-        &led_verde,
-        GPIO_OUTPUT_INACTIVE
-    );
-
-    if (rc < 0) {
-        return 0;
-    }
-
-    rc = gpio_pin_configure_dt(
-        &led_vermelho,
-        GPIO_OUTPUT_INACTIVE
-    );
-
-    if (rc < 0) {
-        return 0;
-    }
-
-    /* ---------------------------------
-     * VERIFICAR GPIO DO BOTÃO
-     * --------------------------------- */
-
+    /* Verificar GPIO do botão */
     if (!device_is_ready(gpio_b)) {
         return 0;
     }
 
-    rc = gpio_pin_configure(
-        gpio_b,
-        PIN_BOTAO,
-        GPIO_INPUT | GPIO_PULL_UP
-    );
-
+    rc = gpio_pin_configure(gpio_b, PIN_BOTAO, GPIO_INPUT | GPIO_PULL_UP);
     if (rc < 0) {
         return 0;
     }
 
-    /* ---------------------------------
-     * VERIFICAR UART
-     * --------------------------------- */
-
+    /* Verificar UART */
     if (!device_is_ready(uart_dev)) {
         return 0;
     }
 
-    rc = uart_irq_callback_user_data_set(
-        uart_dev,
-        uart_isr_callback,
-        NULL
-    );
-
+    rc = uart_irq_callback_user_data_set(uart_dev, uart_isr_callback, NULL);
     if (rc < 0) {
         return 0;
     }
 
-    /* ---------------------------------
-     * ESTADO INICIAL
-     * --------------------------------- */
-
+    /* Estado inicial */
     atualizar_leds();
 
-    /* ---------------------------------
-     * HABILITAR RECEPÇÃO UART
-     * --------------------------------- */
-
     uart_irq_tx_disable(uart_dev);
-
     uart_irq_rx_enable(uart_dev);
 
-    /* ---------------------------------
-     * ESTADO INICIAL DO BOTÃO
-     * --------------------------------- */
-
-    int estado_anterior = gpio_pin_get(
-        gpio_b,
-        PIN_BOTAO
-    );
-
+    int estado_anterior = gpio_pin_get(gpio_b, PIN_BOTAO);
     if (estado_anterior < 0) {
         return 0;
     }
 
-    /* =================================
-     * LOOP PRINCIPAL
-     * ================================= */
-
+    /* Loop principal */
     while (1) {
-
         uint8_t recebido;
 
-        /* ---------------------------------
-         * PROCESSAR BYTES RECEBIDOS
-         * --------------------------------- */
-
-        while (k_msgq_get(
-            &rx_queue,
-            &recebido,
-            K_NO_WAIT
-        ) == 0) {
-
-            processar_comando(recebido);
+        /* 1. Processar bytes recebidos (comandos e pacotes) */
+        while (k_msgq_get(&rx_queue, &recebido, K_NO_WAIT) == 0) {
+            processar_byte_rx(recebido);
         }
 
-        /* ---------------------------------
-         * VERIFICAR TIMEOUT
-         * --------------------------------- */
-
+        /* 2. Verificar timeout de ACK e timeout de pacote incompleto */
         verificar_timeout();
+        verificar_timeout_pacote();
 
-        /* ---------------------------------
-         * RECUPERAÇÃO DA COLISÃO
-         * --------------------------------- */
-
+        /* 3. Recuperação automática da colisão (Placa A) */
 #if IDENTIFICACAO_PLACA == PLACA_A
-
         verificar_recuperacao();
-
 #endif
 
-        /* ---------------------------------
-         * LEITURA DO BOTÃO
-         * --------------------------------- */
+        /* 4. Envio periódico de pacote de dados quando em MODO_TX */
+        if (modo_atual == MODO_TX && !colisao && !aguardando_ack) {
+            uint32_t agora = k_uptime_get_32();
 
-        int estado = gpio_pin_get(
-            gpio_b,
-            PIN_BOTAO
-        );
+            if ((uint32_t)(agora - ultimo_envio_dados) >= INTERVALO_ENVIO_DADOS_MS) {
+                const uint8_t payload[] = "MSG_OK";
+                enviar_pacote_dados(payload, sizeof(payload) - 1);
+                ultimo_envio_dados = agora;
+            }
+        }
+
+        /* 5. Leitura do botão com debounce */
+        int estado = gpio_pin_get(gpio_b, PIN_BOTAO);
 
         if (estado >= 0) {
-
-            /* Detecta borda de pressionamento */
-
             if (estado_anterior == 1 && estado == 0) {
-
                 k_msleep(INTERVALO_BOTAO_MS);
-
-                estado = gpio_pin_get(
-                    gpio_b,
-                    PIN_BOTAO
-                );
+                estado = gpio_pin_get(gpio_b, PIN_BOTAO);
 
                 if (estado == 0) {
-
                     solicitar_alternancia();
-
                 }
             }
 
