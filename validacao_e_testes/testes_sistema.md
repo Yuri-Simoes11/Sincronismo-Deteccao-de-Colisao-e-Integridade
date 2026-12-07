@@ -70,7 +70,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|As placas realizam suas alternâncias de forma consistente|**Aprovado**|(A ADICIONAR)|Testado com código adicionado no commit 9564a7f|
+|As placas realizam suas alternâncias de forma consistente|**Aprovado**|[Evidência](evidencias/TesteUmBotao.mp4)|Testado com código adicionado no commit 9564a7f|
 
 ### TS-02 — Operação com colisões repetidas
 
@@ -85,7 +85,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|As colisões ocorrem e as placas detectam e reinicializam corretamente|**Aprovado**|(A ADICIONAR)|Sem observações|
+|As colisões ocorrem e as placas detectam e reinicializam corretamente|**Aprovado**|[Evidência](evidencias/TesteColisao.mp4)|Sem observações|
 
 ### TS-03 — Operação prolongada
 
@@ -100,7 +100,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|Os códigos executam de forma consistente, sem perda de dados|**Aprovado**|(A ADICIONAR)|Os erros vistos foram ocasionados por mal contato|
+|Os códigos executam de forma consistente, sem perda de dados|**Aprovado**|[Evidência](evidencias/TesteCicloBasico.mp4)|Os erros vistos foram ocasionados por mal contato|
 
 ### TS-04 — Reinicialização de uma placa durante a operação
 
@@ -115,7 +115,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|A reinicialização não resolve o conflito automaticamente, sendo necessário apertar o botão de uma das placas|**Parcial**|(A ADICIONAR)|A reinicialização da Placa B só volta ao comportamento esperado quando o botão da Placa A é apertado|
+|A reinicialização não resolve o conflito automaticamente, sendo necessário apertar o botão de uma das placas|**Parcial**|[Evidência](evidencias/TesteReinicializacaoForcada.mp4)|A reinicialização da Placa B só volta ao comportamento esperado quando o botão da Placa A é apertado|
 
 ### TS-05 — Desconexão e reconexão durante a operação
 
@@ -130,7 +130,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|O modos ficam travados e não ocorre alteração. Quando reconectados, ficam no mesmo estado|**Aprovado**|(A ADICIONAR)|Não detecta erros nesse caso, mas ainda sim não ocasiona situações de conflito|
+|O modos ficam travados e não ocorre alteração. Quando reconectados, ficam no mesmo estado|**Aprovado**|[Evidência](evidencias/TesteConexaoRompida.mp4)|Não detecta erros nesse caso, mas ainda sim não ocasiona situações de conflito|
 
 ### TS-06 — Comportamento dos indicadores visuais
 
@@ -144,7 +144,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|Resultado esperado, indicando os estados corretos|**Aprovado**|(A ADICIONAR)|Testes feitos na versão bfd108d|
+|Resultado esperado, indicando os estados corretos|**Aprovado**|[Evidência](evidencias/TesteCicloBasico.mp4)|Testes feitos na versão bfd108d|
 
 ## 3. Resumo dos resultados
 

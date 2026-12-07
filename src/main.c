@@ -48,7 +48,7 @@ static const struct gpio_dt_spec led_vermelho =
 #define PLACA_B 2
 
 /* Alterar conforme a placa (PLACA_A ou PLACA_B) */
-#define IDENTIFICACAO_PLACA PLACA_A
+#define IDENTIFICACAO_PLACA PLACA_B
 
 /* UART */
 #define UART_DEVICE_NODE DT_CHOSEN(zephyr_shell_uart)
