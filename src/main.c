@@ -39,7 +39,7 @@ static const struct gpio_dt_spec led_vermelho =
 /* Sinal de colisão */
 #define CMD_COLISAO 0xC0
 
-/* Delimitador e limites de pacote de dados (Etapa 1.3 - Integridade) */
+/* Delimitador e limites de pacote de dados */
 #define START_PACOTE 0x7E
 #define MAX_PAYLOAD  32
 
@@ -57,7 +57,7 @@ static const struct gpio_dt_spec led_vermelho =
 #define TIMEOUT_ACK_MS           1000
 #define INTERVALO_RECUPERACAO_MS 500
 #define INTERVALO_BOTAO_MS       30
-#define INTERVALO_ENVIO_DADOS_MS 1500
+#define TEMPO_CLIQUE_LONGO_MS    500
 #define TIMEOUT_PACOTE_RX_MS     200
 
 /* =====================================
@@ -83,9 +83,6 @@ static uint32_t instante_solicitacao;
 
 /* Controle da recuperação */
 static uint32_t proxima_recuperacao = 0;
-
-/* Controle de envio periódico de dados (MODO_TX) */
-static uint32_t ultimo_envio_dados = 0;
 
 /* =====================================
  * ESTADO DE RECEPÇÃO DE PACOTE (INTEGRIDADE)
@@ -122,7 +119,7 @@ static const struct device *gpio_b =
 static const struct device *const uart_dev =
     DEVICE_DT_GET(UART_DEVICE_NODE);
 
-/* Pool de transmissão: 8 buffers de até 64 bytes (comporta comandos e pacotes) */
+/* Pool de transmissão: 8 buffers de até 64 bytes */
 NET_BUF_POOL_DEFINE(tx_pool, 8, 64, 0, NULL);
 
 static K_FIFO_DEFINE(tx_queue);
@@ -153,6 +150,14 @@ static void atualizar_leds(void)
         gpio_pin_set_dt(&led_verde, 0);
         gpio_pin_set_dt(&led_vermelho, 0);
     }
+}
+
+/* Pisca o LED verde rapidamente para confirmar envio manual em MODO_TX */
+static void sinalizar_envio_manual(void)
+{
+    gpio_pin_set_dt(&led_verde, 0);
+    k_msleep(80);
+    atualizar_leds();
 }
 
 /* Pisca o LED azul rapidamente para confirmar pacote íntegro em MODO_RX */
@@ -257,7 +262,6 @@ static void verificar_timeout_pacote(void)
     uint32_t agora = k_uptime_get_32();
 
     if ((uint32_t)(agora - ultimo_byte_rx) >= TIMEOUT_PACOTE_RX_MS) {
-        /* Pacote chegou incompleto (faltaram bytes) */
         resetar_receptor_pacote();
         sinalizar_erro_integridade();
     }
@@ -308,7 +312,6 @@ static void entrar_em_colisao(void)
     enviar_comando(CMD_COLISAO);
 
 #if IDENTIFICACAO_PLACA == PLACA_A
-    /* A terá prioridade na recuperação */
     proxima_recuperacao =
         k_uptime_get_32() + INTERVALO_RECUPERACAO_MS;
 #endif
@@ -331,7 +334,6 @@ static void processar_ack(uint8_t comando)
     modo_atual = modo_solicitado;
     aguardando_ack = 0;
     colisao = 0;
-    ultimo_envio_dados = k_uptime_get_32();
 
     atualizar_leds();
 }
@@ -395,9 +397,7 @@ static void processar_byte_rx(uint8_t byte)
 {
     ultimo_byte_rx = k_uptime_get_32();
 
-    /* Se já está recebendo um pacote de dados */
     if (estado_rx != RX_ESPERANDO_INICIO) {
-        /* Se ocorrer colisão no meio da transmissão do pacote, aborta */
         if (byte == CMD_COLISAO) {
             resetar_receptor_pacote();
             entrar_em_colisao();
@@ -429,10 +429,8 @@ static void processar_byte_rx(uint8_t byte)
                 resetar_receptor_pacote();
 
                 if (byte == cs_calculado) {
-                    /* Pacote recebido com tamanho e conteúdo íntegros */
                     sinalizar_pacote_integro();
                 } else {
-                    /* Erro de conteúdo detectado pelo checksum */
                     sinalizar_erro_integridade();
                 }
                 break;
@@ -446,7 +444,6 @@ static void processar_byte_rx(uint8_t byte)
         return;
     }
 
-    /* Início de um novo pacote de dados */
     if (byte == START_PACOTE) {
         if (modo_atual == MODO_RX && !colisao) {
             estado_rx = RX_LENDO_TAMANHO;
@@ -454,7 +451,6 @@ static void processar_byte_rx(uint8_t byte)
         return;
     }
 
-    /* Caso contrário, trata como byte de controle do protocolo */
     processar_comando(byte);
 }
 
@@ -535,6 +531,30 @@ static void solicitar_alternancia(void)
         iniciar_solicitacao(CMD_PLACA_A_TX, ACK_PLACA_A_TX, MODO_RX);
     }
 #endif
+}
+
+/* =====================================
+ * AÇÃO MANUAL DO BOTÃO (ENVIO vs TROCA)
+ * ===================================== */
+
+static void tratar_acao_botao(uint32_t duracao_ms)
+{
+    if (colisao || aguardando_ack) {
+        return;
+    }
+
+    /* Se estiver em MODO_TX e der um toque curto, envia 1 pacote manualmente */
+    if (modo_atual == MODO_TX && duracao_ms < TEMPO_CLIQUE_LONGO_MS) {
+        const uint8_t payload[] = "MSG_OK";
+
+        if (enviar_pacote_dados(payload, sizeof(payload) - 1) == 0) {
+            sinalizar_envio_manual();
+        }
+        return;
+    }
+
+    /* Toque longo em TX (ou qualquer toque em RX) solicita troca de modo */
+    solicitar_alternancia();
 }
 
 /* =====================================
@@ -631,6 +651,9 @@ int main(void)
         return 0;
     }
 
+    uint32_t instante_pressionado = 0;
+    int botao_pressionado = 0;
+
     /* Loop principal */
     while (1) {
         uint8_t recebido;
@@ -649,28 +672,25 @@ int main(void)
         verificar_recuperacao();
 #endif
 
-        /* 4. Envio periódico de pacote de dados quando em MODO_TX */
-        if (modo_atual == MODO_TX && !colisao && !aguardando_ack) {
-            uint32_t agora = k_uptime_get_32();
-
-            if ((uint32_t)(agora - ultimo_envio_dados) >= INTERVALO_ENVIO_DADOS_MS) {
-                const uint8_t payload[] = "MSG_OK";
-                enviar_pacote_dados(payload, sizeof(payload) - 1);
-                ultimo_envio_dados = agora;
-            }
-        }
-
-        /* 5. Leitura do botão com debounce */
+        /* 4. Leitura manual do botão (toque curto vs toque longo) */
         int estado = gpio_pin_get(gpio_b, PIN_BOTAO);
 
         if (estado >= 0) {
+            /* Borda de descida: botão acabou de ser apertado */
             if (estado_anterior == 1 && estado == 0) {
                 k_msleep(INTERVALO_BOTAO_MS);
                 estado = gpio_pin_get(gpio_b, PIN_BOTAO);
 
                 if (estado == 0) {
-                    solicitar_alternancia();
+                    botao_pressionado = 1;
+                    instante_pressionado = k_uptime_get_32();
                 }
+            }
+            /* Borda de subida: botão foi solto */
+            else if (estado_anterior == 0 && estado == 1 && botao_pressionado) {
+                uint32_t duracao = k_uptime_get_32() - instante_pressionado;
+                botao_pressionado = 0;
+                tratar_acao_botao(duracao);
             }
 
             estado_anterior = estado;
