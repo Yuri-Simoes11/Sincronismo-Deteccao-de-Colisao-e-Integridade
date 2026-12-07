@@ -98,7 +98,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-|O botão funciona de forma consistente| **Aprovado** |(A ADICIONAR)|Pela ausência de botões e o uso improvisado de jumpers, ocorre multiplas solicitações mas ainda sim o sistema é estável|
+|O botão funciona de forma consistente| **Aprovado** |[Evidência](evidencias/TesteUmBotao.mp4)|Pela ausência de botões e o uso improvisado de jumpers, ocorre multiplas solicitações mas ainda sim o sistema é estável|
 
 ### TU-04 — Transmissão de comando UART
 
@@ -112,7 +112,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|Os dados são transmitidos corretamente e captados pela UART de ambos os controladores|**Aprovado**|[Evidência](evidencias/TesteEnvioRecebimento)|Envio de uma mensagem padronizada para fins de teste|
 
 ### TU-05 — Recepção e identificação de comando UART
 
@@ -126,7 +126,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|Os dados são transmitidos corretamente e captados pela UART de ambos os controladores|**Aprovado**|[Evidência](evidencias/TesteEnvioRecebimento)|Envio de uma mensagem padronizada para fins de teste|
 
 ### TU-06 — Tratamento de ACK esperado
 
@@ -141,7 +141,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|A alternância ocorre normalmente|**Aprovado**|[Evidência](evidencias/TesteComunicacao.mp4)|O ícone desconhecido são os sinais que indicam a mudança de RX e TX, porém foram recebidos no modo Text e não HEX|
 
 ### TU-07 — Tratamento de ausência de ACK
 
@@ -156,7 +156,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|Comunicação encerra, pacote perdido|**Aprovado**|[Evidência](evidencias/TesteConexaoRompida.mp4)|Sem observações|
 
 ### TU-08 — Recepção do comando de colisão
 
@@ -170,20 +170,20 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|O próprio código possui inicializadores e finalizadores, tratando-o como byte se estiver no intervalo|**Aprovado**|[Evidência](evidencias/TesteEnvioRecebimento.mp4)|Sem vídeo focado nisso, comunicação funcional|
 
 ## 3. Resumo dos resultados
 
-| ID | Situação | Observação / referência da evidência |
+| ID | Situação | Observação |
 |---|---|---|
-| TU-01 | Não executado | |
-| TU-02 | Não executado | |
-| TU-03 | Não executado | |
-| TU-04 | Não executado | |
-| TU-05 | Não executado | |
-| TU-06 | Não executado | |
-| TU-07 | Não executado | |
-| TU-08 | Não executado | |
+| TU-01 | **Aprovado** |Sem observações|
+| TU-02 | **Aprovado** |Sem observações|
+| TU-03 | **Aprovado** |Pela ausência de botões e o uso improvisado de jumpers, ocorre multiplas solicitações mas ainda sim o sistema é estável|
+| TU-04 | **Aprovado** |Envio de uma mensagem padronizada para fins de teste|
+| TU-05 | **Aprovado** |Envio de uma mensagem padronizada para fins de teste|
+| TU-06 | **Aprovado** |O ícone desconhecido são os sinais que indicam a mudança de RX e TX, porém foram recebidos no modo Text e não HEX|
+| TU-07 | **Aprovado** |Sem observações|
+| TU-08 | **Aprovado** |Sem vídeo focado nisso, comunicação funcional|
 
 ## 4. Conclusão
 

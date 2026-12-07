@@ -60,14 +60,4 @@ _Faça o upload de todos os códigos no repositório_ (pode ser em branches dife
 _Vocês devem adicionar todas as evidências de funcionamento (como por exemplo capturas de tela e fotos) dos testes realizados, mostrando todos os testes realizados no README.
 As imagens e outras evidências de funcionamento devem estar descritas no README e devem estar em uma pasta chamada "results" no repositório._
 
-### 2.1. Sincronismo por Botão
-
-Insira aqui as descrições dos resultados e referencie as fotos e capturas de tela que mostram o funcionamento.
-
-### 2.2. Detecção de Colisão
-
-Insira aqui as descrições dos resultados e referencie as fotos e capturas de tela que mostram o funcionamento.
-
-### 2.3. Verificação de Integridade
-
-Insira aqui as descrições dos resultados e referencie as fotos e capturas de tela que mostram o funcionamento.
+### COMPROVAÇÃO DOS RESULTADOS DENTRO DA [PASTA](validacao_e_testes) INDICADA
