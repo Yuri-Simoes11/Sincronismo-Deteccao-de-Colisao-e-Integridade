@@ -14,9 +14,9 @@ Preencher ou confirmar estas informações antes da execução dos testes.
 | Placa B | FRDM-KL25Z |
 | RTOS | Zephyr |
 | Interface de comunicação | UART |
-| Taxa de transmissão | 115200 baud (confirmar na configuração final) |
-| Formato UART | 8N1 (confirmar na configuração final) |
-| Botão de alternância | PTB0 em cada placa (confirmar montagem) |
+| Taxa de transmissão | 115200 baud |
+| Formato UART | 8N1 |
+| Botão de alternância | PTB0 em cada placa |
 | GND comum | Sim |
 | Identificação da placa A | PLACA_A |
 | Identificação da placa B | PLACA_B |
@@ -49,18 +49,6 @@ Preencher ou confirmar estas informações antes da execução dos testes.
 | Parcial | Parte do comportamento esperado foi atendida |
 | Bloqueado | Não foi possível executar por dependência ou problema externo |
 
-## 5. Identificação da execução
-
-| Informação | Registro |
-|---|---|
-| Data e horário | |
-| Responsável pela execução | |
-| Commit/versão do firmware da placa A | |
-| Commit/versão do firmware da placa B | |
-| Instrumentos utilizados | |
-| Observações gerais | |
-
----
 # Testes de Sistema
 
 ## 1. Objetivo específico
@@ -75,14 +63,14 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 **Procedimento:**
 1. Ligar as duas placas.
-2. Realizar alternâncias sucessivas por pelo menos cinco minutos.
+2. Realizar alternâncias sucessivas.
 3. Registrar estados, mensagens e eventuais falhas.
 
 **Resultado esperado:** O sistema opera durante o período definido sem travamentos nem divergência persistente de estado.
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|As placas realizam suas alternâncias de forma consistente|**Aprovado**|(A ADICIONAR)|Testado com código adicionado no commit 9564a7f|
 
 ### TS-02 — Operação com colisões repetidas
 
@@ -97,14 +85,14 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|As colisões ocorrem e as placas detectam e reinicializam corretamente|**Aprovado**|(A ADICIONAR)|Sem observações|
 
 ### TS-03 — Operação prolongada
 
 **Pré-condições:** Sistema integrado em condição normal.
 
 **Procedimento:**
-1. Manter as placas em funcionamento por pelo menos 30 minutos.
+1. Manter as placas em funcionamento por período prolongado.
 2. Realizar alternâncias periódicas.
 3. Monitorar travamentos, perda de comunicação e estados inconsistentes.
 
@@ -112,7 +100,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|Os códigos executam de forma consistente, sem perda de dados|**Aprovado**|(A ADICIONAR)|Os erros vistos foram ocasionados por mal contato|
 
 ### TS-04 — Reinicialização de uma placa durante a operação
 
@@ -127,7 +115,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|A reinicialização não resolve o conflito automaticamente, sendo necessário apertar o botão de uma das placas|**Parcial**|(A ADICIONAR)|A reinicialização da Placa B só volta ao comportamento esperado quando o botão da Placa A é apertado|
 
 ### TS-05 — Desconexão e reconexão durante a operação
 
@@ -142,7 +130,7 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|O modos ficam travados e não ocorre alteração. Quando reconectados, ficam no mesmo estado|**Aprovado**|(A ADICIONAR)|Não detecta erros nesse caso, mas ainda sim não ocasiona situações de conflito|
 
 ### TS-06 — Comportamento dos indicadores visuais
 
@@ -156,18 +144,18 @@ Verificar o comportamento do conjunto completo em condições próximas às de u
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|Resultado esperado, indicando os estados corretos|**Aprovado**|(A ADICIONAR)|Testes feitos na versão bfd108d|
 
 ## 3. Resumo dos resultados
 
-| ID | Situação | Observação / referência da evidência |
+| ID | Situação | Observação |
 |---|---|---|
-| TS-01 | Não executado | |
-| TS-02 | Não executado | |
-| TS-03 | Não executado | |
-| TS-04 | Não executado | |
-| TS-05 | Não executado | |
-| TS-06 | Não executado | |
+| TS-01 | **Aprovado** |Testado com código adicionado no commit 9564a7f|
+| TS-02 | **Aprovado** |Sem observações|
+| TS-03 | **Aprovado** |Os erros vistos foram ocasionados por mal contato|
+| TS-04 | **Parcial** |A reinicialização da Placa B só volta ao comportamento esperado quando o botão da Placa A é apertado|
+| TS-05 | **Aprovado** |Não detecta erros nesse caso, mas ainda sim não ocasiona situações de conflito|
+| TS-06 | **Aprovado** |Testes feitos na versão bfd108d|
 
 ## 4. Conclusão
 

@@ -98,7 +98,7 @@ Verificar cada funcionalidade isoladamente, reduzindo a possibilidade de que uma
 
 | Resultado obtido | Situação | Evidência | Observações |
 |---|---|---|---|
-| | Não executado | | |
+|O botão funciona de forma consistente| **Aprovado** |(A ADICIONAR)|Pela ausência de botões e o uso improvisado de jumpers, ocorre multiplas solicitações mas ainda sim o sistema é estável|
 
 ### TU-04 — Transmissão de comando UART
 

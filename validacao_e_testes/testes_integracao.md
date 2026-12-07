@@ -49,18 +49,6 @@ Preencher ou confirmar estas informações antes da execução dos testes.
 | Parcial | Parte do comportamento esperado foi atendida |
 | Bloqueado | Não foi possível executar por dependência ou problema externo |
 
-## 5. Identificação da execução
-
-| Informação | Registro |
-|---|---|
-| Data e horário | |
-| Responsável pela execução | |
-| Commit/versão do firmware da placa A | |
-| Commit/versão do firmware da placa B | |
-| Instrumentos utilizados | |
-| Observações gerais | |
-
----
 # Testes de Integração
 
 ## 1. Objetivo específico
